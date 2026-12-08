@@ -17,6 +17,17 @@ from .aruco_sim import ArucoSO101SimPlugin
 from .contracts import ArgSpec, Capability, Observation, SkillResult
 from .sim_so101 import CUBE_COLORS, CUBE_SIZE_M, WORKSPACE, _THRESHOLDS, _blobs
 
+# A front frame is rejected when it is older than this.  The limit is the
+# plugin's own observation staleness bound, not a renderer-speed bound: the
+# first observation after a reset can take over a second while the OSMesa
+# renderer warms up, and that is still the current scene state.
+MAX_FRONT_FRAME_AGE_S = 5.0
+# A bin whose projected-silhouette bbox fit is off by more than this is a
+# mis-fit (wrong blob or occluded silhouette), not a usable destination.
+MAX_BIN_BBOX_FIT_RESIDUAL_PX = 15.0
+# Cubes keep the strict RGB-confidence gate; bins are accepted on fit quality.
+MIN_CUBE_CONFIDENCE = 0.10
+
 
 class ArucoManipulationPlugin:
     """Perception and actuator orchestration for the experimental sim plugin.
@@ -116,7 +127,7 @@ class ArucoManipulationPlugin:
         if not isinstance(board, Mapping):
             return False, "LOCALIZATION_FAILED", {}
         scene = observation.frames.get("scene")
-        if scene is None or not scene.is_available or scene.age() > 1.0:
+        if scene is None or not scene.is_available or scene.age() > MAX_FRONT_FRAME_AGE_S:
             return False, "LOCALIZATION_FAILED", {"failure_reason": "front_frame_missing_or_stale"}
         if board.get("status") != "ok":
             return False, "LOCALIZATION_FAILED", {"failure_reason": board.get("failure_reason") or "aruco_pose_invalid"}
@@ -143,6 +154,30 @@ class ArucoManipulationPlugin:
         if normalized is None:
             return next((o for o in observation.objects if o.get("id") == object_id and o.get("kind") == "bin"), None)
         return next((o for o in observation.objects if o.get("id") == normalized and o.get("kind") == "cube"), None)
+
+    @staticmethod
+    def _pose_is_usable(obj: Mapping[str, Any] | None) -> bool:
+        """Whether a perceived object's pose is good enough to move against.
+
+        Cubes are small, low-contrast blobs, so they keep the strict RGB
+        confidence gate.  A bin is a large known-geometry silhouette: its
+        ``confidence`` is ``1 - residual/12`` and therefore low whenever the
+        fit residual is a few pixels, even though the fitted centre is still
+        accurate to millimetres.  For bins the fit residual itself is the
+        quality signal, with a looser bound than the one used to declare a
+        detection at all.
+        """
+        if obj is None:
+            return False
+        if obj.get("kind") == "bin":
+            residual = obj.get("bbox_fit_residual_px")
+            if isinstance(residual, (int, float)) and math.isfinite(float(residual)):
+                return float(residual) <= MAX_BIN_BBOX_FIT_RESIDUAL_PX
+        try:
+            confidence = float(obj.get("confidence", 0.0))
+        except (TypeError, ValueError):
+            return False
+        return math.isfinite(confidence) and confidence >= MIN_CUBE_CONFIDENCE
 
     def _move_pinch_to(self, target: Sequence[float], *, max_step_m: float = 0.025,
                        max_residual_m: float = 0.012, wrist_flex_deg: float = 85.0) -> tuple[bool, float, str]:
@@ -177,6 +212,10 @@ class ArucoManipulationPlugin:
                 # so applying the same lower-Z bound to site_goal would reject
                 # reachable pad contacts near the table.
                 q, _ = self.sim._move_towards(site_goal, q, steps=4)
+            # Track the *pinch* point against the waypoint.  The commanded
+            # site goal is the tool point, which sits 10-20 mm outboard of the
+            # pinch point at a horizontal-jaw posture; measuring the residual
+            # at the tool point reported that fixed offset as an IK failure.
             residual = float(np.linalg.norm(self.sim._grasp_point() - waypoint))
             if residual > max_residual_m:
                 return False, residual, "ik_or_tracking_residual"
@@ -223,7 +262,7 @@ class ArucoManipulationPlugin:
         obj = self._locate_object(observation, object_id)
         if obj is None:
             return self._failed("OBJECT_NOT_FOUND", {"object_id": object_id, "observation_id": observation.observation_id}, retryable=True)
-        if float(obj.get("confidence", 0.0)) < 0.10:
+        if not self._pose_is_usable(obj):
             return self._failed("POSE_UNCERTAIN", {"object_id": object_id, "confidence": obj.get("confidence")}, retryable=True)
         return SkillResult("success", data={"observation_id": observation.observation_id, "object": dict(obj)})
 
@@ -246,7 +285,7 @@ class ArucoManipulationPlugin:
         target = self._locate_object(observation, color)
         if target is None:
             return self._failed("OBJECT_NOT_FOUND", {"object_id": color, "observation_id": observation.observation_id}, retryable=True)
-        if float(target.get("confidence", 0.0)) < 0.10:
+        if not self._pose_is_usable(target):
             return self._failed("POSE_UNCERTAIN", {"object_id": color, "confidence": target.get("confidence")}, retryable=True)
         xy = [float(v) for v in target["world_xy_m"]]
         opened = self.sim.execute("set_gripper", {"opening_pct": 50.0})
@@ -274,7 +313,16 @@ class ArucoManipulationPlugin:
             return self._failed("TARGET_UNREACHABLE", {"phase": "final_alignment", "residual_m": lateral_error, "failure_reason": lateral_reason})
         down_ok, down_error, down_reason = self._move_pinch_to([xy[0], xy[1], CUBE_SIZE_M / 2.0], max_step_m=0.008)
         if not down_ok:
-            return self._failed("TARGET_UNREACHABLE", {"phase": "grasp_approach", "residual_m": down_error, "failure_reason": down_reason})
+            # A descent that stops short is only a reach problem when the cube
+            # is not already between the jaws.  The jaws can close on the cube
+            # from above and the pinch midpoint then cannot reach the cube
+            # centre; that is a grasp opportunity, not an unreachable target.
+            # Jaw/cube contact is the plugin's own sensor, not object truth.
+            contacts = self.sim._jaw_contact_bodies()
+            if f"{color}_cube" not in contacts:
+                return self._failed("TARGET_UNREACHABLE", {"phase": "grasp_approach", "residual_m": down_error,
+                                                           "failure_reason": down_reason,
+                                                           "jaw_contacts": contacts})
         closed = self.sim.execute("set_gripper", {"opening_pct": 0.0})
         held_width = float(closed.data.get("held_width_mm", 0.0))
         if not closed.ok or self.sim._holding != color or held_width < 18.0:
@@ -395,15 +443,27 @@ class ArucoManipulationPlugin:
         if not ok:
             return self._failed(reason, dict(detail))
         box = self._locate_object(observation, "box")
-        if box is None or float(box.get("confidence", 0.0)) < 0.10:
-            return self._failed("POSE_UNCERTAIN", {"failure_reason": "bin_rgb_fit_unavailable", "observation_id": observation.observation_id}, retryable=True)
+        if not self._pose_is_usable(box):
+            return self._failed("POSE_UNCERTAIN", {"failure_reason": "bin_rgb_fit_unavailable",
+                                                   "confidence": None if box is None else box.get("confidence"),
+                                                   "bbox_fit_residual_px": None if box is None else box.get("bbox_fit_residual_px"),
+                                                   "observation_id": observation.observation_id}, retryable=True)
         target_xy = [float(v) for v in box["world_xy_m"]]
         # Carry at a bounded clearance and re-localize the bin before descending.
         carry_ok, carry_error, carry_reason = self._move_pinch_to([target_xy[0], target_xy[1], 0.12], max_step_m=0.025)
         self.sim._refresh_holding()
-        if not carry_ok or self.sim._holding != held:
+        if not carry_ok:
             return self._failed("TARGET_UNREACHABLE", {"phase": "transfer", "residual_m": carry_error,
                                                         "failure_reason": carry_reason, "holding_sensor": self.sim._holding})
+        if self.sim._holding != held:
+            # The carry converged but the jaws no longer hold the cube: this is
+            # a grasp slip, not a reach problem, and the refreshed sensor state
+            # is what the caller needs to see (the old order reported
+            # TARGET_UNREACHABLE with a sub-millimetre residual).
+            return self._failed("GRASP_FAILED", {"phase": "transfer", "residual_m": carry_error,
+                                                  "failure_reason": "object_lost_during_transfer",
+                                                  "object_id": held, "holding_sensor": self.sim._holding},
+                                retryable=True)
         try:
             observation = self.observe()
         except Exception as exc:
