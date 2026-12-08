@@ -14,6 +14,7 @@ import time
 from typing import Any, Mapping, Sequence
 
 from .aruco_sim import ArucoSO101SimPlugin
+from .aruco_stack import StackGeometryError, support_top_center, verify_stack_rgb
 from .contracts import ArgSpec, Capability, Observation, SkillResult
 from .sim_so101 import CUBE_COLORS, CUBE_SIZE_M, WORKSPACE, _THRESHOLDS, _blobs
 
@@ -79,8 +80,11 @@ class ArucoManipulationPlugin:
                        arg_specs={"object_id": ArgSpec("object_id", "enum", choices=tuple(CUBE_COLORS))},
                        description="Bounded pregrasp, fresh re-localization, physical close, encoder/contact confirmation, lift."),
             Capability("place", ["target_id"],
-                       arg_specs={"target_id": ArgSpec("target_id", "enum", choices=("box",))},
-                       description="Re-localize the RGB bin, transport while holding, release and verify with wrist RGB."),
+                       arg_specs={"target_id": ArgSpec("target_id", "enum", choices=("box", *CUBE_COLORS))},
+                       description=(
+                           "Re-localize the RGB destination, transport while holding, release and verify from RGB. "
+                           "target_id is the bin ('box') or a named cube currently localized in front RGB, in which "
+                           "case the held cube is released onto that cube's known 30 mm top face.")),
             Capability("verify_placement", [],
                        description="Check placement from a fresh observation and wrist RGB; may return unknown if evidence is unavailable."),
         ]
@@ -385,6 +389,10 @@ class ArucoManipulationPlugin:
         if not self._calibrated:
             return self._failed("LOCALIZATION_FAILED", {"failure_reason": "calibrate_first"})
         target_id = args.get("target_id", "box")
+        if target_id in CUBE_COLORS:
+            if target_id == held:
+                return self._failed("OBJECT_NOT_FOUND", {"failure_reason": "destination_is_held_cube", "target_id": target_id})
+            return self._place_on_cube(held, target_id, started)
         if target_id != "box":
             return self._failed("OBJECT_NOT_FOUND", {"failure_reason": "unsupported_destination", "target_id": target_id})
         try:
@@ -454,6 +462,112 @@ class ArucoManipulationPlugin:
             "destination_xy_m": list(box["world_xy_m"]), "release": dict(release.data),
             **report,
         }, duration_s=round(time.monotonic() - started, 4))
+
+    def _stack_failed(self, held: str, support_id: str, reason: str,
+                      data: Mapping[str, Any] | None = None) -> SkillResult:
+        return self._failed(reason, {"failure_reason": reason, "object_id": held,
+                                     "target_id": support_id, **dict(data or {})})
+
+    def _place_on_cube(self, held: str, support_id: str, started: float) -> SkillResult:
+        """Release the held cube onto a support cube perceived in front RGB.
+
+        The destination comes from a fresh RGB support-cube estimate plus the
+        known 30 mm cube edge (see :mod:`robovlm.aruco_stack`); the descent is
+        open-loop on that plan and the hold is confirmed by jaw feedback after
+        every bounded step.  If the upper cube contacts the support before the
+        release height is reached the jaws are opened early - the cube has
+        already landed - instead of pushing it.  No MuJoCo object pose or
+        contact force is read here.
+        """
+        try:
+            observation = self.observe()
+        except Exception as exc:
+            return self._failed("LOCALIZATION_FAILED", {"failure_reason": str(exc)})
+        ok, reason, detail = self._board_status(observation)
+        if not ok:
+            return self._failed(reason, dict(detail))
+        try:
+            placement = support_top_center(observation, support_id, upper_id=held)
+        except StackGeometryError as exc:
+            return self._stack_failed(held, support_id, exc.reason, exc.detail)
+        # Carry at a bounded clearance above the support top face, then
+        # re-localize the support from a fresh frame before descending.
+        carry_z = max(0.12, placement.release_z_m + 0.03)
+        carry_ok, carry_error, carry_reason = self._move_pinch_to(
+            [placement.release_xy_m[0], placement.release_xy_m[1], carry_z], max_step_m=0.025)
+        self.sim._refresh_holding()
+        if not carry_ok or self.sim._holding != held:
+            return self._stack_failed(held, support_id, "TARGET_UNREACHABLE", {"phase": "transfer", "residual_m": carry_error,
+                                                        "failure_reason": carry_reason,
+                                                        "holding_sensor": self.sim._holding})
+        try:
+            observation = self.observe()
+        except Exception as exc:
+            return self._failed("LOCALIZATION_FAILED", {"phase": "destination_reobserve", "failure_reason": str(exc)})
+        ok, reason, detail = self._board_status(observation)
+        if not ok:
+            return self._failed(reason, {"phase": "destination_reobserve", **dict(detail)})
+        try:
+            placement = support_top_center(observation, support_id, upper_id=held)
+        except StackGeometryError as exc:
+            return self._stack_failed(held, support_id, exc.reason, {"phase": "destination_reobserve", **exc.detail})
+        align_ok, align_error, align_reason = self._move_pinch_to(
+            [placement.release_xy_m[0], placement.release_xy_m[1], carry_z], max_step_m=0.02)
+        if not align_ok:
+            return self._stack_failed(held, support_id, "TARGET_UNREACHABLE", {"phase": "place_alignment", "residual_m": align_error,
+                                                        "failure_reason": align_reason})
+        pre_contact = False
+        lower_ok, lower_error, lower_reason = True, 0.0, ""
+        for waypoint_z in (placement.release_z_m + 0.02, placement.release_z_m):
+            lower_ok, lower_error, lower_reason = self._move_pinch_to(
+                [placement.release_xy_m[0], placement.release_xy_m[1], waypoint_z], max_step_m=0.005)
+            self.sim._refresh_holding()
+            if self.sim._holding != held:
+                pre_contact = True
+                break
+            if not lower_ok:
+                break
+        if not pre_contact and not lower_ok:
+            return self._stack_failed(held, support_id, "TARGET_UNREACHABLE", {"phase": "place_approach", "residual_m": lower_error,
+                                                        "failure_reason": lower_reason})
+        if not pre_contact:
+            # Measured robot feedback only: the lower cube is touching a jaw
+            # geom before the planned release height, i.e. it is already down.
+            pre_contact = held in self.sim._jaw_contact_bodies()
+        # Physical release: open the jaws.  ``release`` reports a failure when
+        # the cube still brushes a jaw after opening, but the cube has already
+        # been let go - retreating first is what clears the jaws, so that
+        # feedback is recorded and judged after the retreat instead of aborting.
+        release = self.sim.execute("release", {})
+        retreat_ok, retreat_error, retreat_reason = self._move_pinch_to(
+            [placement.release_xy_m[0], placement.release_xy_m[1], carry_z], max_step_m=0.02)
+        if not retreat_ok:
+            return self._stack_failed(held, support_id, "PLACEMENT_FAILED", {"phase": "retreat", "residual_m": retreat_error,
+                                                      "failure_reason": retreat_reason,
+                                                      "release": dict(release.data)})
+        self.sim._step(self.sim._to_ctrl(self.sim._from_ctrl()), 20)
+        verification_frames = []
+        for _ in range(3):
+            try:
+                verification_frames.append(self.observe())
+            except Exception as exc:
+                return SkillResult("unknown", "placement_verification_unavailable",
+                                   data={"failure_reason": str(exc), **placement.as_dict()})
+            self.sim._step(self.sim._to_ctrl(self.sim._from_ctrl()), 10)
+        verified, report = verify_stack_rgb(verification_frames, upper_id=held,
+                                            support_id=support_id, placement=placement)
+        self._last_placed_object = held
+        self._last_placement_verification = {"verified": verified, "support_id": support_id, **report}
+        data = {"placement_verified": verified, "object_id": held, "target_id": support_id,
+                "relation": "cube_on_cube", "pre_contact_release": pre_contact,
+                "release": dict(release.data), "release_action_ok": bool(release.ok),
+                "release_action_reason": release.reason,
+                **placement.as_dict(), **report}
+        if verified is True:
+            return SkillResult("success", data=data, duration_s=round(time.monotonic() - started, 4))
+        if verified is False:
+            return SkillResult("failed", "PLACEMENT_FAILED", data=data, retryable=False)
+        return SkillResult("unknown", "placement_verification_unavailable", data=data)
 
     def execute(self, action: str, args: Mapping[str, Any] | None = None) -> SkillResult:
         arguments = {} if args is None else dict(args)
