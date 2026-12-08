@@ -87,6 +87,17 @@ class PluginToolRegistryTests(unittest.TestCase):
         self.assertEqual(result.status, "failed")
         self.assertEqual(result.data["failure_reason"], "no_recent_placement_to_verify")
 
+    def test_aruco_calibration_description_matches_implementation(self):
+        base = SO101SimPlugin.__new__(SO101SimPlugin)
+        plugin = ArucoManipulationPlugin.__new__(ArucoManipulationPlugin)
+        plugin.sim = base
+        tools = PluginToolRegistry(plugin)
+        definitions = {item["function"]["name"]: item["function"]["description"]
+                       for item in tools.list_tools()}
+        self.assertIn("front RGB ArUco PnP", definitions["calibrate"])
+        self.assertIn("known base-board transform", definitions["calibrate"])
+        self.assertNotIn("both cameras", definitions["calibrate"])
+
     def test_unknown_schema_fails(self):
         with self.assertRaises(KeyError):
             self.tools.get_tool_schema("no_such_tool")

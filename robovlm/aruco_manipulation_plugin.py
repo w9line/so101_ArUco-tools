@@ -9,6 +9,7 @@ buffers.
 from __future__ import annotations
 
 import math
+from dataclasses import replace
 import time
 from typing import Any, Mapping, Sequence
 
@@ -63,7 +64,13 @@ class ArucoManipulationPlugin:
         return np.linalg.inv(T_base_ee) @ T_base_camera
 
     def capabilities(self) -> list[Capability]:
-        base = self.sim.capabilities()
+        base = [
+            replace(capability, description=(
+                "Calibrate the front-camera/base transform from front RGB ArUco PnP "
+                "and the known base-board transform."
+            )) if capability.name == "calibrate" else capability
+            for capability in self.sim.capabilities()
+        ]
         return base + [
             Capability("locate", ["object_id"],
                        arg_specs={"object_id": ArgSpec("object_id", "object_id")},

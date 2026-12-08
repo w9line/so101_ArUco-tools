@@ -20,6 +20,7 @@ import os
 import platform
 import time
 from collections import Counter, defaultdict
+from collections.abc import Callable
 from pathlib import Path
 
 from robovlm.aruco_manipulation_plugin import ArucoManipulationPlugin
@@ -89,6 +90,34 @@ def approach_cube(tools, plugin, color: str, *, z_goal: float = 0.030,
     return {"status": "failed", "reason": "approach_did_not_converge"}
 
 
+def target_arguments(action: str, repetition: int) -> dict:
+    """Return the non-stateful target arguments for one benchmark case."""
+    if action == "locate":
+        return LOCATE_ARGS[repetition % len(LOCATE_ARGS)]
+    if action == "move_small":
+        return MOVE_SMALL_ARGS[repetition % len(MOVE_SMALL_ARGS)]
+    if action == "set_gripper":
+        return SET_GRIPPER_ARGS[repetition % len(SET_GRIPPER_ARGS)]
+    if action in ("grip", "pick"):
+        return {"object_id": "red"}
+    if action == "place":
+        return {"target_id": "box"}
+    return {}
+
+
+def prepare_release(setup_step: Callable[[str, dict | None], dict], setup: list[dict]) -> str:
+    """Establish a real grasp and lift it clear before testing release."""
+    prepared = setup_step("grip", {"object_id": "red"})
+    setup.append(prepared)
+    if not prepared["success"]:
+        return "setup_grip_failed"
+    lifted = setup_step("move_small", {"dx": 0.0, "dy": 0.0, "dz": 0.03})
+    setup.append(lifted)
+    if not lifted["success"]:
+        return "setup_lift_failed"
+    return ""
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--asset-root", default=os.environ.get("ROBOVLM_SO101_ROOT"))
@@ -128,15 +157,7 @@ def main() -> int:
                 plugin.reset(seed)
                 setup: list[dict] = []
                 blocked_reason = ""
-                arguments: dict = {}
-                if action == "locate":
-                    arguments = LOCATE_ARGS[repetition % len(LOCATE_ARGS)]
-                elif action == "move_small":
-                    arguments = MOVE_SMALL_ARGS[repetition % len(MOVE_SMALL_ARGS)]
-                elif action == "set_gripper":
-                    arguments = SET_GRIPPER_ARGS[repetition % len(SET_GRIPPER_ARGS)]
-                elif action == "grip":
-                    arguments = {"object_id": "red"}
+                arguments = target_arguments(action, repetition)
 
                 if action not in ("calibrate", "observe", "locate"):
                     setup.append(setup_step("calibrate"))
@@ -148,10 +169,7 @@ def main() -> int:
                     if approach["status"] != "success":
                         blocked_reason = "setup_approach_failed"
                 if action == "release" and not blocked_reason:
-                    prepared = setup_step("grip", {"object_id": "red"})
-                    setup.append(prepared)
-                    if not prepared["success"]:
-                        blocked_reason = "setup_grip_failed"
+                    blocked_reason = prepare_release(setup_step, setup)
                 if action == "home" and not blocked_reason:
                     setup.append(setup_step("move_small", {"dx": 0.01, "dy": 0.01, "dz": 0.01}))
                 if action == "move_to" and not blocked_reason:
@@ -163,7 +181,7 @@ def main() -> int:
                     if not prepared["success"]:
                         blocked_reason = "setup_pick_failed"
                 if action == "place" and not blocked_reason:
-                    arguments = {"target_id": "box"}
+                    arguments = target_arguments(action, repetition)
                 if action == "verify_placement" and not blocked_reason:
                     setup.append(setup_step("place", {"target_id": "box"}))
                     if plugin._last_placed_object is None:
