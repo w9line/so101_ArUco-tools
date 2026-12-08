@@ -12,4 +12,6 @@ Nothing here talks to a network, a camera or a robot on import.
 
 __version__ = "0.1.0"
 
-__all__ = ["__version__"]
+from .tool_registry import PluginToolRegistry
+
+__all__ = ["__version__", "PluginToolRegistry"]
