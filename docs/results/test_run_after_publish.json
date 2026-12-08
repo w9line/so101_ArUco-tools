@@ -1,0 +1,23 @@
+{
+  "repository": "https://github.com/w9line/so101_ArUco-tools",
+  "tested_commit": "66c8f84b6d0710a697745601d4a238c1689cf632",
+  "test_manifest": "docs/20-tests.txt",
+  "runner": "tools/run_20_tests.py",
+  "result": {
+    "collected": 20,
+    "passed": 20,
+    "failed": 0,
+    "skipped": 0,
+    "duration_s": 4.73
+  },
+  "environment": {
+    "python": "3.12.13",
+    "numpy": "2.5.5",
+    "opencv_contrib": "4.11.0.86",
+    "mujoco": "4.1.0",
+    "pytest": "9.2.0"
+  },
+  "assets": "external SO-101 MuJoCo assets; not included in repository",
+  "hardware": "MuJoCo simulation only; no physical robot tested",
+  "command_template": "PYTHONPATH=$PWD ROBOVLM_SO101_ROOT=/path/to/assets SO101_SIM_DIR=/path/to/sim $SO101_SIM_DIR/egl_env.sh /path/to/venv/bin/python $PWD/tools/run_20_tests.py"
+}

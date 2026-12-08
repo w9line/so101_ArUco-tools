@@ -10,3 +10,4 @@ outputs/
 runs/
 *.log
 *.mp4
+MUJOCO_LOG.TXT

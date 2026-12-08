@@ -49,3 +49,7 @@ Representative failed attempt from an earlier post-contact lateral-correction ex
 - No full multi-step sequence benchmark.
 - No physical SO-101 or real-camera validation.
 - No Docker simulator image was available in the source worktree; the recorded run used the existing MuJoCo/EGL environment and external scene assets.
+
+## Post-publication 20-test run
+
+The frozen 20-node selection in [20-tests.txt](../20-tests.txt) ran after the initial public push. Result: **20 passed, 0 failed, 0 skipped** in 4.73 seconds. Tested source commit: `66c8f84b6d0710a697745601d4a238c1689cf632`. Runtime: Python 3.12.13, NumPy 2.5.5, OpenCV contrib 4.11.0.86, MuJoCo 4.1.0, pytest 9.2.0. It used external MuJoCo assets and EGL; no physical robot was connected. Machine-readable record: [test_run_after_publish.json](results/test_run_after_publish.json).

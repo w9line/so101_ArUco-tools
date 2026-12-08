@@ -16,7 +16,7 @@ The controller uses only front and wrist RGB images, calibration, known geometry
 
 See [docs/RESULTS.md](docs/RESULTS.md) for measured outcomes and representative frames. One seed-0 end-to-end red-cube-to-bin episode passed in MuJoCo. A 10-seed bin-localization diagnostic detected the bin in 8/10 scenes; error statistics are reported only for detected scenes. This is not a 10-episode pick-and-place benchmark.
 
-No IBVS comparison, physical-robot test, or sim-to-real validation is claimed. The simulator requires external SO-101 scene assets that are not redistributed here. The wrist hand-eye transform is initialized from the virtual MuJoCo camera model, not a physical ChArUco calibration. The focused ArUco/scene test selection passed 14 tests before publication.
+No IBVS comparison, physical-robot test, or sim-to-real validation is claimed. The simulator requires external SO-101 scene assets that are not redistributed here. The wrist hand-eye transform is initialized from the virtual MuJoCo camera model, not a physical ChArUco calibration. The post-publication 20-node test selection passed 20/20 on the initial public code commit; see [docs/RESULTS.md](docs/RESULTS.md).
 
 ## Runtime setup
 
