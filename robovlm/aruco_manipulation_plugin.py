@@ -16,9 +16,10 @@ from typing import Any, Mapping, Sequence
 from .aruco_sim import ArucoSO101SimPlugin
 from .contracts import ArgSpec, Capability, Observation, SkillResult
 from .sim_so101 import CUBE_COLORS, CUBE_SIZE_M, WORKSPACE, _THRESHOLDS, _blobs
+from .high_level_actions import HighLevelActions
 
 
-class ArucoManipulationPlugin:
+class ArucoManipulationPlugin(HighLevelActions):
     """Perception and actuator orchestration for the experimental sim plugin.
 
     Call ``calibrate`` before motion. All target XY values used for motion come
@@ -83,7 +84,7 @@ class ArucoManipulationPlugin:
                        description="Re-localize the RGB bin, transport while holding, release and verify with wrist RGB."),
             Capability("verify_placement", [],
                        description="Check placement from a fresh observation and wrist RGB; may return unknown if evidence is unavailable."),
-        ]
+        ] + self.high_level_capabilities()
 
     def observe(self) -> Observation:
         if self._stopped:
@@ -495,6 +496,8 @@ class ArucoManipulationPlugin:
             return SkillResult("success" if verified is True else "failed" if verified is False else "unknown",
                                "" if verified is True else "PLACEMENT_FAILED" if verified is False else "placement_verification_unavailable",
                                data={"placement_verified": verified, "object_id": object_id, **report})
+        if self.handles_high_level_action(action):
+            return self.execute_high_level_action(action, arguments)
         # Keep the existing granular contract and local limits for primitives.
         return self.sim.execute(action, arguments)
 

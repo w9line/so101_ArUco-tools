@@ -12,6 +12,12 @@ from .sim_so101 import (ARM_DIR, CAMERAS, CUBE_COLORS, CUBE_SIZE_M, SCENE_FILE, 
 DEFAULT_BOARD_CONFIG = Path(__file__).resolve().parents[1] / "config" / "aruco_board.json"
 DEFAULT_TEXTURE = Path(__file__).resolve().parent / "assets" / "aruco_board_texture.png"
 
+def _rgb_blob_score(ratio: float, aspect: float) -> float:
+    """Rank RGB cube blobs, preferring cube-like silhouettes over color spill."""
+    if not math.isfinite(float(ratio)) or not math.isfinite(float(aspect)) or ratio <= 0.0 or aspect <= 0.0:
+        return float("inf")
+    return abs(math.log(max(float(ratio), 1e-6))) + 0.5 * abs(math.log(max(float(aspect), 1e-6)))
+
 class ArucoSO101SimPlugin(SO101SimPlugin):
     # The board is visual-only, above the table, and naturally occluded by objects.
     def __init__(self, root=None, *, seed=0, image_size=(480, 640), fps=30,
@@ -226,7 +232,7 @@ class ArucoSO101SimPlugin(SO101SimPlugin):
                 ratio = float(blob["area_px"]) / max(expected, 1.0)
                 if not (0.18 <= ratio <= 3.2):
                     continue
-                score = abs(math.log(max(ratio, 1e-6))) + 0.1 * abs(math.log(max(aspect, 1e-6)))
+                score = _rgb_blob_score(ratio, aspect)
                 box_area = float(bw * bh)
                 purity = min(1.0, float(blob["area_px"]) / max(box_area, 1.0))
                 confidence = max(0.0, min(0.99, purity * min(ratio, 1.0 / ratio)))
@@ -272,15 +278,17 @@ class ArucoSO101SimPlugin(SO101SimPlugin):
         import time
         import numpy as np
         from robovlm.contracts import Frame, Observation
-        stamp = time.time()
         frames = {}
         images = {}
+        frame_stamps = {}
         for role in ("scene", "wrist"):
             image = self.render(role)
+            frame_stamp = time.time()
+            frame_stamps[role] = frame_stamp
             images[role] = image
             intr = self.camera_intrinsics(role)
             frames[role] = Frame(
-                role, _data_url(image), stamp, status="ok", format="png",
+                role, _data_url(image), frame_stamp, status="ok", format="png",
                 width=int(image.shape[1]), height=int(image.shape[0]), calibration=intr,
                 meta={"camera": CAMERAS[role], "sim_time_s": round(self._sim_time, 3)},
             )
@@ -315,7 +323,7 @@ class ArucoSO101SimPlugin(SO101SimPlugin):
             "calibrated": self._calibrated, "board": board_data,
         }
         obs = Observation(
-            observation_id=obs_id, frames=frames, objects=objects, zones=[], timestamp=stamp,
+            observation_id=obs_id, frames=frames, objects=objects, zones=[], timestamp=max(frame_stamps.values()),
             robot_state=robot_state,
             meta={"simulator": "mujoco", "seed": self._seed_used,
                   "oracle_used": False, "perception": "front RGB ArUco PnP + color blobs + known object height",
