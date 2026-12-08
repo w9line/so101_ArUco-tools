@@ -1,0 +1,93 @@
+{
+  "experiment": "RGB ArUco bin localization diagnostic",
+  "source_head": "28596e8",
+  "source_worktree": "contains uncommitted ArUco experiment files; this is not a clean historical commit",
+  "control_inputs": [
+    "front RGB",
+    "ArUco PnP",
+    "known bin dimensions",
+    "known board transform"
+  ],
+  "ground_truth_use": "evaluator-only XY error after localization; not supplied to controller",
+  "unit": "mm",
+  "scheduled_cases": 10,
+  "detected_cases": 8,
+  "missed_cases": 2,
+  "detected_case_error_summary": {
+    "median_mm": 7.68,
+    "p95_mm": 10.9,
+    "max_mm": 11.24
+  },
+  "cases": [
+    {
+      "seed": 0,
+      "visible_markers": 22,
+      "bin_detected": true,
+      "xy_error_mm": 0.93,
+      "bbox_fit_residual_px": 2.94
+    },
+    {
+      "seed": 1,
+      "visible_markers": 24,
+      "bin_detected": true,
+      "xy_error_mm": 10.26,
+      "bbox_fit_residual_px": 10.06
+    },
+    {
+      "seed": 2,
+      "visible_markers": 25,
+      "bin_detected": true,
+      "xy_error_mm": 8.37,
+      "bbox_fit_residual_px": 8.34
+    },
+    {
+      "seed": 3,
+      "visible_markers": 26,
+      "bin_detected": true,
+      "xy_error_mm": 6.98,
+      "bbox_fit_residual_px": 7.77
+    },
+    {
+      "seed": 4,
+      "visible_markers": 22,
+      "bin_detected": true,
+      "xy_error_mm": 10.12,
+      "bbox_fit_residual_px": 10.23
+    },
+    {
+      "seed": 5,
+      "visible_markers": 24,
+      "bin_detected": false,
+      "xy_error_mm": null,
+      "bbox_fit_residual_px": null
+    },
+    {
+      "seed": 6,
+      "visible_markers": 25,
+      "bin_detected": false,
+      "xy_error_mm": null,
+      "bbox_fit_residual_px": null
+    },
+    {
+      "seed": 7,
+      "visible_markers": 24,
+      "bin_detected": true,
+      "xy_error_mm": 5.17,
+      "bbox_fit_residual_px": 5.68
+    },
+    {
+      "seed": 8,
+      "visible_markers": 24,
+      "bin_detected": true,
+      "xy_error_mm": 1.81,
+      "bbox_fit_residual_px": 3.17
+    },
+    {
+      "seed": 9,
+      "visible_markers": 25,
+      "bin_detected": true,
+      "xy_error_mm": 11.24,
+      "bbox_fit_residual_px": 10.37
+    }
+  ]
+}
