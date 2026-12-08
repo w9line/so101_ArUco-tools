@@ -36,6 +36,7 @@ class ArucoManipulationPlugin:
         self._calibrated = False
         self._last_observation: Observation | None = None
         self._last_placement_verification: dict[str, Any] | None = None
+        self._last_placed_object: str | None = None
         # In a physical adapter this matrix must come from a measured hand-eye
         # calibration file. For simulation, the compiled wrist-camera model is
         # used once at startup as the virtual hand-eye calibration result.
@@ -68,11 +69,13 @@ class ArucoManipulationPlugin:
                        arg_specs={"object_id": ArgSpec("object_id", "object_id")},
                        description="Locate a named cube or bin from a fresh front RGB/ArUco observation."),
             Capability("pick", ["object_id"],
-                       arg_specs={"object_id": ArgSpec("object_id", "object_id", choices=tuple(CUBE_COLORS))},
+                       arg_specs={"object_id": ArgSpec("object_id", "enum", choices=tuple(CUBE_COLORS))},
                        description="Bounded pregrasp, fresh re-localization, physical close, encoder/contact confirmation, lift."),
             Capability("place", ["target_id"],
-                       arg_specs={"target_id": ArgSpec("target_id", "zone_id", choices=("box",))},
+                       arg_specs={"target_id": ArgSpec("target_id", "enum", choices=("box",))},
                        description="Re-localize the RGB bin, transport while holding, release and verify with wrist RGB."),
+            Capability("verify_placement", [],
+                       description="Check placement from a fresh observation and wrist RGB; may return unknown if evidence is unavailable."),
         ]
 
     def observe(self) -> Observation:
@@ -87,6 +90,7 @@ class ArucoManipulationPlugin:
         self._calibrated = False
         self._last_observation = None
         self._last_placement_verification = None
+        self._last_placed_object = None
 
     def stop(self) -> None:
         self._stopped = True
@@ -366,6 +370,8 @@ class ArucoManipulationPlugin:
 
     def _place(self, args: Mapping[str, Any]) -> SkillResult:
         started = time.monotonic()
+        self._last_placed_object = None
+        self._last_placement_verification = None
         held = self.sim._holding
         if held not in CUBE_COLORS:
             return self._failed("GRASP_FAILED", {"failure_reason": "gripper_empty_or_unknown"})
@@ -428,7 +434,8 @@ class ArucoManipulationPlugin:
         if box is None:
             return SkillResult("unknown", "placement_verification_unavailable", data={"failure_reason": "bin_not_visible_after_release"})
         verified, report = self._verify_placement_rgb(held, box)
-        self._last_placement_verification = report
+        self._last_placed_object = held
+        self._last_placement_verification = {"verified": verified, **report}
         if verified is not True:
             return SkillResult("failed" if verified is False else "unknown",
                                "PLACEMENT_FAILED" if verified is False else "placement_verification_unavailable",
@@ -462,20 +469,25 @@ class ArucoManipulationPlugin:
         if action == "place":
             return self._place(arguments)
         if action == "verify_placement":
-            held = self.sim._holding
-            if held not in CUBE_COLORS:
-                return self._failed("PLACEMENT_FAILED", {"failure_reason": "no_object_id_for_verification"})
+            object_id = self._last_placed_object
+            if object_id not in CUBE_COLORS:
+                return self._failed("PLACEMENT_FAILED", {"failure_reason": "no_recent_placement_to_verify"})
             try:
                 observation = self.observe()
             except Exception as exc:
                 return SkillResult("unknown", "placement_verification_unavailable", data={"failure_reason": str(exc)})
+            ok, reason, detail = self._board_status(observation)
+            if not ok:
+                return SkillResult("unknown", "placement_verification_unavailable",
+                                   data={"failure_reason": reason, **dict(detail)})
             box = self._locate_object(observation, "box")
             if box is None:
                 return SkillResult("unknown", "placement_verification_unavailable", data={"failure_reason": "bin_not_visible"})
-            verified, report = self._verify_placement_rgb(held, box)
-            return SkillResult("success" if verified else "failed" if verified is False else "unknown",
-                               "" if verified else "PLACEMENT_FAILED" if verified is False else "placement_verification_unavailable",
-                               data={"placement_verified": verified, **report})
+            verified, report = self._verify_placement_rgb(object_id, box)
+            self._last_placement_verification = {"verified": verified, **report}
+            return SkillResult("success" if verified is True else "failed" if verified is False else "unknown",
+                               "" if verified is True else "PLACEMENT_FAILED" if verified is False else "placement_verification_unavailable",
+                               data={"placement_verified": verified, "object_id": object_id, **report})
         # Keep the existing granular contract and local limits for primitives.
         return self.sim.execute(action, arguments)
 

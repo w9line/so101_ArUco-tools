@@ -35,6 +35,25 @@ PYTHON_BIN=/path/to/simulator-venv/bin/python
 
 If external simulator assets are absent, simulator tests skip or fail with an explicit missing-assets reason; pure geometry/board tests do not require MuJoCo rendering.
 
+## Agent-callable tools
+
+`robovlm.PluginToolRegistry` adapts a plugin capability list to OpenAI-compatible function-tool schemas and a local invocation method. It is an in-process adapter, not an MCP server or model-provider client:
+
+```python
+from robovlm import PluginToolRegistry
+from robovlm.aruco_manipulation_plugin import ArucoManipulationPlugin
+
+plugin = ArucoManipulationPlugin(root="/path/to/so101-assets", seed=0)
+tools = PluginToolRegistry(plugin)
+try:
+    definitions = tools.list_tools()  # pass these to an agent model
+    result = tools.invoke_tool("observe", {})  # dispatch one returned tool call
+finally:
+    plugin.close()
+```
+
+The registry exposes the plugin-declared primitives and ArUco actions (`calibrate`, `observe`, `move_small`, `move_to`, `set_gripper`, `grip`, `release`, `home`, `locate`, `pick`, `place`, `verify_placement`). It enforces required/optional arguments, numeric bounds, enums, and rejects undeclared tools/arguments before dispatch. Results are JSON-compatible and include action ID, status, duration, retryability, and output/error. The adapter does not bypass the plugin's own safety checks. Everything remains simulation-only; it must not be connected to real hardware.
+
 ## Printable board
 
 `assets/aruco_gridboard_360x270mm.svg` is rendered from `config/aruco_board.json`. Print at 100% scale and verify the physical dimensions with a ruler. The sheet is provided as an experiment artifact, not as evidence of physical-robot calibration.
