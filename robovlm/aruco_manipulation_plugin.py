@@ -177,7 +177,7 @@ class ArucoManipulationPlugin(HighLevelActions):
                 # The MuJoCo gripperframe/site is intentionally offset from it,
                 # so applying the same lower-Z bound to site_goal would reject
                 # reachable pad contacts near the table.
-                q, _ = self.sim._move_towards(site_goal, q, steps=4)
+                q, _ = self.sim._move_towards(site_goal, q, steps=4, preserve_orientation=True)
             residual = float(np.linalg.norm(self.sim._grasp_point() - waypoint))
             if residual > max_residual_m:
                 return False, residual, "ik_or_tracking_residual"

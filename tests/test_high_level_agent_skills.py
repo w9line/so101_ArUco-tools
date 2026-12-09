@@ -18,7 +18,7 @@ def test_high_level_tool_schemas_are_explicit_and_bounded():
     registry = PluginToolRegistry(plugin)
     tools = {item["function"]["name"]: item["function"] for item in registry.list_tools()}
 
-    expected = {"lower", "rotate", "place_left", "place_center", "place_right"}
+    expected = {"lower", "rotate", "place_left", "place_center", "place_right", "place_in_sector"}
     assert expected <= tools.keys()
     assert "push" not in tools, "contact-aware push is intentionally not advertised"
     lower = tools["lower"]
@@ -34,6 +34,18 @@ def test_high_level_tool_schemas_are_explicit_and_bounded():
         assert "RGB" in tools[name]["description"]
         assert "fiducial-board geometry" in tools[name]["description"]
         assert "Simulation-only" in tools[name]["description"]
+    sector_tool = tools["place_in_sector"]
+    assert sector_tool["parameters"]["required"] == []
+    assert set(sector_tool["parameters"]["properties"]) == {"sector", "u", "v"}
+    assert sector_tool["parameters"]["additionalProperties"] is False
+    sector = sector_tool["parameters"]["properties"]["sector"]
+    assert sector["type"] == "string"
+    assert {"left", "center", "right", "left_front", "right_back"} <= set(sector["enum"])
+    for axis in ("u", "v"):
+        spec = sector_tool["parameters"]["properties"][axis]
+        assert spec["minimum"] == 0.0 and spec["maximum"] == 1.0
+    assert "Simulation-only" in sector_tool["description"]
+    assert "rejected, not clamped" in sector_tool["description"]
 
 
 
@@ -127,7 +139,8 @@ def test_motion_skills_fail_closed_for_non_simulation_plugin():
     plugin._calibrated = True
     for action, arguments in (("lower", {"distance_m": 0.01}),
                               ("rotate", {"delta_deg": 5.0}),
-                              ("place_left", {})):
+                              ("place_left", {}),
+                              ("place_in_sector", {"sector": "left"})):
         result = plugin.execute(action, arguments)
         assert result.status == "failed"
         assert result.reason == "SIMULATION_ONLY"

@@ -62,7 +62,8 @@ class PluginToolRegistryTests(unittest.TestCase):
         names = [entry["function"]["name"] for entry in tools.list_tools()]
         self.assertEqual(names, ["calibrate", "observe", "move_small", "move_to", "set_gripper",
                                  "grip", "release", "home", "locate", "pick", "place", "verify_placement",
-                                 "lower", "rotate", "place_left", "place_center", "place_right"])
+                                 "lower", "rotate", "place_left", "place_center", "place_right",
+                                 "place_in_sector", "place_adjacent_to", "stack_cube"])
         self.assertEqual(tools.get_tool_schema("pick")["properties"]["object_id"]["enum"],
                          ["red", "green", "blue", "yellow"])
 

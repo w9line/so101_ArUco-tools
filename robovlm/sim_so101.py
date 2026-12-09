@@ -1282,7 +1282,7 @@ class SO101SimPlugin:
             return SkillResult("failed", f"home_error_deg={error:.1f}", retryable=True)
         return SkillResult("success", data={"max_deg_error": round(error, 2)})
 
-    def _ik(self, target: Sequence[float], start: Sequence[float]) -> tuple["Any", float]:
+    def _ik(self, target: Sequence[float], start: Sequence[float], preserve_orientation: bool = False) -> tuple["Any", float]:
         """Damped-least-squares position IK on a scratch MjData.
 
         Only the three proximal joints move; wrist flex/roll are held at the
@@ -1294,6 +1294,15 @@ class SO101SimPlugin:
         mujoco = self._mujoco
         model, data, scratch = self._model, self._data, self._ik_data
         q = np.asarray(start, dtype=float).copy()
+
+        # Store initial wrist orientation for compensation
+        if preserve_orientation:
+            scratch.qpos[:] = data.qpos
+            scratch.qpos[self._qadr[:5]] = np.deg2rad(q[:5])
+            scratch.qvel[:] = 0.0
+            mujoco.mj_forward(model, scratch)
+            initial_wrist_roll = q[4]
+
         error = float("inf")
         for _ in range(220):
             scratch.qpos[:] = data.qpos
@@ -1308,9 +1317,22 @@ class SO101SimPlugin:
             jac = self._jacp[:, self._dof]
             delta = jac.T @ np.linalg.solve(jac @ jac.T + 0.003 * np.eye(3), np.asarray(target) - point)
             q[:3] = np.clip(q[:3] + np.rad2deg(np.clip(delta, -0.02, 0.02)), [-110.0, -100.0, -96.8], [110.0, 100.0, 96.8])
+
+            # Simple orientation compensation: adjust wrist roll to counter elbow/shoulder movements
+            if preserve_orientation:
+                # Recalculate current orientation after joint movement
+                scratch.qpos[:] = data.qpos
+                scratch.qpos[self._qadr[:5]] = np.deg2rad(q[:5])
+                scratch.qvel[:] = 0.0
+                mujoco.mj_forward(model, scratch)
+
+                # Simple heuristic: compensate for orientation drift with wrist roll
+                orientation_drift_compensation = (q[0] - start[0]) * 0.1 + (q[1] - start[1]) * 0.1
+                q[4] = initial_wrist_roll - orientation_drift_compensation
+                q[4] = np.clip(q[4], -45.0, 45.0)  # Wrist roll limits
         return q, error
 
-    def _move_towards(self, goal: "Any", q: "Any", steps: int = 4) -> tuple["Any", float]:
+    def _move_towards(self, goal: "Any", q: "Any", steps: int = 4, preserve_orientation: bool = False) -> tuple["Any", float]:
         """Closed-loop: command joint targets, re-measure the tool, correct, repeat.
 
         Returns the last commanded joint vector and the final measured distance
@@ -1323,7 +1345,7 @@ class SO101SimPlugin:
         for _ in range(steps):
             tool = self._tool_point()
             site = self._data.site_xpos[self._site].copy()
-            q, _ = self._ik(site + (goal - tool), q)
+            q, _ = self._ik(site + (goal - tool), q, preserve_orientation=preserve_orientation)
             self._ramp(q, 8)
             # Hold the final target briefly so the reading is not servo lag.
             self._step(self._to_ctrl(q), 4)
